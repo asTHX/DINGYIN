@@ -1,0 +1,6 @@
+{
+  "name": "定影 · FIXER",
+  "description": "一座虚构的微型数字暗房与失落底片策展馆——擦拭显影、滑动光影时间轴、撕下印样收藏，在四卷未命名银盐底片中阅读城市遗落的时间切片。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
