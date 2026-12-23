@@ -1,0 +1,159 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build & Publish 《定影 · FIXER》 APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24 (required by Capacitor 9 CLI)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Set up JDK 21 (required by Android Gradle Plugin 9)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept pre-installed Android SDK licenses (no deprecated setup-android action)
+        shell: bash
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+            echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+            export ANDROID_HOME="$ANDROID_SDK_ROOT"
+          fi
+
+          if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "$ANDROID_HOME" ]; then
+            echo "::error::Pre-installed Android SDK (ANDROID_HOME) was not found on ubuntu-latest."
+            exit 1
+          fi
+
+          echo "Using pre-installed Android SDK at: $ANDROID_HOME"
+
+          SDKMANAGER=""
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          elif command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+
+          if [ -n "$SDKMANAGER" ]; then
+            echo "Accepting SDK licenses with: $SDKMANAGER"
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            set -o pipefail
+          else
+            echo "::warning::sdkmanager binary not found; relying on pre-accepted SDK licenses."
+          fi
+
+      - name: Install npm dependencies & build web bundle
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm run build
+
+      - name: Generate & configure Capacitor Android project
+        shell: bash
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          node scripts/configure-android.mjs
+          npx cap sync android
+          chmod +x android/gradlew
+
+      - name: Build installable Android APK via Gradle
+        shell: bash
+        working-directory: android
+        run: |
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare versioned & latest APK files
+        shell: bash
+        run: |
+          mkdir -p release-apk
+          APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::Expected APK not found at $APK_SOURCE"
+            exit 1
+          fi
+          cp "$APK_SOURCE" "release-apk/FIXER-Darkroom-latest.apk"
+          cp "$APK_SOURCE" "release-apk/FIXER-Darkroom-v1.0.${{ github.run_number }}.apk"
+          ls -lh release-apk/
+
+      - name: Upload APK as GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FIXER-Darkroom-APK-build-${{ github.run_number }}
+          path: release-apk/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release with direct APK download link
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest"
+          REPO="${{ github.repository }}"
+          BUILD_NUM="${{ github.run_number }}"
+          APK_LATEST="release-apk/FIXER-Darkroom-latest.apk"
+          APK_VERSIONED="release-apk/FIXER-Darkroom-v1.0.${BUILD_NUM}.apk"
+          APK_SIZE="$(du -h "$APK_LATEST" | cut -f1)"
+          DIRECT_URL="https://github.com/${REPO}/releases/latest/download/FIXER-Darkroom-latest.apk"
+          RELEASE_PAGE_URL="https://github.com/${REPO}/releases/tag/${TAG}"
+
+          NOTES=$(cat <<EOF
+          ## 定影 · FIXER — Android APK (v1.0.${BUILD_NUM})
+
+          - **直接下载安装包（推荐手机浏览器点击）**：[FIXER-Darkroom-latest.apk](${DIRECT_URL})（${APK_SIZE}）
+          - **构建编号**：#${BUILD_NUM}
+          - **提交版本**：\`${{ github.sha }}\`
+
+          > 已内置全部 8 张银盐底片与 8 首无缝循环原声配乐，支持离线体验。安装时如系统提示未知来源应用，请允许安装。
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_LATEST" --clobber
+            gh release edit "$TAG" \
+              --title "定影 · FIXER Android APK (v1.0.${BUILD_NUM})" \
+              --notes "$NOTES"
+          else
+            gh release create "$TAG" "$APK_LATEST" \
+              --title "定影 · FIXER Android APK (v1.0.${BUILD_NUM})" \
+              --notes "$NOTES"
+          fi
+
+          {
+            echo "## 《定影 · FIXER》 Android APK 打包完成"
+            echo ""
+            echo "- **APK 直接下载链接**：[${DIRECT_URL}](${DIRECT_URL})"
+            echo "- **GitHub Release 发布页**：[${RELEASE_PAGE_URL}](${RELEASE_PAGE_URL})"
+            echo "- **安装包大小**：\`${APK_SIZE}\`"
+            echo "- **版本号**：\`v1.0.${BUILD_NUM}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

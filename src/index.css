@@ -12,12 +12,12 @@
     --darkroom-ink: #ECEEF0;
     --darkroom-muted: #9399A5;
 
-    --baryta-bg: #F5F6F7;
-    --baryta-surface: #EAECEF;
-    --baryta-card: #FFFFFF;
-    --baryta-border: #D5D8DF;
-    --baryta-ink: #14161A;
-    --baryta-muted: #5C616B;
+    --baryta-bg: #EAE7E1;
+    --baryta-surface: #E1DDD5;
+    --baryta-card: #F2EFE9;
+    --baryta-border: #CDC8BE;
+    --baryta-ink: #1A1917;
+    --baryta-muted: #5A5750;
 
     --safelight-accent: #C8372D;
     --safelight-soft: #E54D42;
@@ -120,7 +120,7 @@ input[type="range"].exposure-slider::-moz-range-thumb {
 @keyframes stagePushIn {
   from {
     opacity: 0;
-    transform: translate3d(20px, 0, 0) scale(0.992);
+    transform: translate3d(26px, 0, 0) scale(0.988);
   }
   to {
     opacity: 1;
@@ -131,7 +131,7 @@ input[type="range"].exposure-slider::-moz-range-thumb {
 @keyframes stagePullBack {
   from {
     opacity: 0;
-    transform: translate3d(-16px, 0, 0) scale(0.994);
+    transform: translate3d(-18px, 0, 0) scale(0.992);
   }
   to {
     opacity: 1;
@@ -172,6 +172,17 @@ input[type="range"].exposure-slider::-moz-range-thumb {
   }
 }
 
+@keyframes modalFloatUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
 @keyframes backdropFade {
   from {
     opacity: 0;
@@ -193,16 +204,67 @@ input[type="range"].exposure-slider::-moz-range-thumb {
   }
 }
 
+@keyframes apertureBreathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.045);
+    opacity: 1;
+  }
+}
+
+@keyframes apertureOrbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes developSettleGlow {
+  0% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  30% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+}
+
+@keyframes stampDrop {
+  0% {
+    opacity: 0;
+    transform: scale(1.92) rotate(-18deg) translate3d(0, -10px, 0);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(0.94) rotate(-5.5deg) translate3d(0, 1px, 0);
+  }
+  100% {
+    opacity: 0.94;
+    transform: scale(1) rotate(-7deg) translate3d(0, 0, 0);
+  }
+}
+
 .animate-stage-enter {
-  animation: stageEnter 440ms var(--spring-settle) both;
+  animation: stageEnter 460ms var(--spring-settle) both;
 }
 
 .animate-stage-push {
-  animation: stagePushIn 420ms var(--spring-ease) both;
+  animation: stagePushIn 440ms cubic-bezier(0.22, 1.06, 0.36, 1) both;
 }
 
 .animate-stage-back {
-  animation: stagePullBack 380ms var(--spring-ease) both;
+  animation: stagePullBack 400ms var(--spring-ease) both;
 }
 
 .animate-stagger-item {
@@ -217,12 +279,51 @@ input[type="range"].exposure-slider::-moz-range-thumb {
   animation: sheetSlideUp 380ms var(--spring-ease) both;
 }
 
+.animate-modal-up {
+  animation: modalFloatUp 360ms cubic-bezier(0.22, 1.06, 0.36, 1) both;
+}
+
 .animate-backdrop-fade {
   animation: backdropFade 240ms ease-out both;
 }
 
+.animate-aperture-breathe {
+  animation: apertureBreathe 9s ease-in-out infinite;
+}
+
+.animate-aperture-orbit {
+  animation: apertureOrbit 30s linear infinite;
+}
+
+.animate-develop-settle-glow {
+  animation: developSettleGlow 760ms var(--tactile-ease) forwards;
+}
+
+.animate-stamp-drop {
+  animation: stampDrop 380ms cubic-bezier(0.2, 1.12, 0.32, 1) both;
+}
+
+@keyframes darkroomCurtain {
+  0% {
+    opacity: 0;
+  }
+  38% {
+    opacity: 0.96;
+  }
+  52% {
+    opacity: 0.94;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 .animate-safelight-flash {
   animation: safelightFlash 620ms var(--tactile-ease) forwards;
+}
+
+.animate-darkroom-curtain {
+  animation: darkroomCurtain 560ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 /* Staggered scroll-triggered editorial paragraph reveal */
@@ -258,8 +359,14 @@ input[type="range"].exposure-slider::-moz-range-thumb {
   .animate-stagger-item,
   .animate-moment-fade,
   .animate-sheet-up,
+  .animate-modal-up,
   .animate-backdrop-fade,
-  .animate-safelight-flash {
+  .animate-safelight-flash,
+  .animate-darkroom-curtain,
+  .animate-aperture-breathe,
+  .animate-aperture-orbit,
+  .animate-develop-settle-glow,
+  .animate-stamp-drop {
     animation: none !important;
   }
 

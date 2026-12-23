@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ArchivalReel, ExposureMoment } from '../data/reels';
 import {
+  DEVELOP_COMPLETION_THRESHOLD,
   computeDevelopProgress,
   isDevelopThresholdMet,
 } from '../utils/archiveLogic';
@@ -13,34 +14,40 @@ interface DarkroomWipeCanvasProps {
   resolvedImageUrl?: string;
   tone: ExposureMoment['tone'];
   isDeveloped: boolean;
+  fullBleed?: boolean;
   onDeveloped: () => void;
   onReDip?: () => void;
 }
 
-const GRID_COLS = 14;
-const GRID_ROWS = 10;
+const GRID_COLS = 16;
+const GRID_ROWS = 12;
 
 /**
- * 专属触控微交互 #1：暗房擦拭显影画布
- * 指尖轻擦显影雾层（Canvas 2D destination-out），超过 52% 后自动定影显影并解锁暗房附签。
+ * 专属触控微交互 #1：暗房羽化擦拭显影画布
+ * - 柔软多段羽化湿纸笔刷 + 连续轨迹插值，擦拭时触发柔和湿纸摩擦拟音
+ * - 擦拭覆盖面积达到 60% 时自动定影完成：残余雾层平滑淡出、对比度微升并带柔和光晕反馈
  */
 export function DarkroomWipeCanvas({
   reel,
   resolvedImageUrl,
   tone,
   isDeveloped,
+  fullBleed = false,
   onDeveloped,
   onReDip,
 }: DarkroomWipeCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const clearedCellsRef = useRef<Set<number>>(new Set());
   const lastHapticMilestoneRef = useRef(0);
   const completedRef = useRef(isDeveloped);
+  const settleTimerRef = useRef<number | null>(null);
 
   const [progress, setProgress] = useState(isDeveloped ? 1 : 0);
-  const [showFlash, setShowFlash] = useState(false);
+  const [veilFadingOut, setVeilFadingOut] = useState(false);
+  const [justSettled, setJustSettled] = useState(false);
 
   useEffect(() => {
     completedRef.current = isDeveloped;
@@ -49,11 +56,21 @@ export function DarkroomWipeCanvas({
     } else {
       clearedCellsRef.current.clear();
       lastHapticMilestoneRef.current = 0;
+      lastPointRef.current = null;
+      setVeilFadingOut(false);
+      setJustSettled(false);
       setProgress(0);
     }
   }, [isDeveloped, reel.id]);
 
-  // Paint initial frosted darkroom developer veil onto canvas
+  useEffect(() => {
+    return () => {
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+      }
+    };
+  }, []);
+
   const initVeil = useCallback(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -75,26 +92,25 @@ export function DarkroomWipeCanvas({
 
     // Darkroom liquid bath base tone
     const grad = ctx.createLinearGradient(0, 0, width, height);
-    grad.addColorStop(0, '#14161A');
-    grad.addColorStop(0.5, '#1B1E24');
-    grad.addColorStop(1, '#0F1114');
+    grad.addColorStop(0, '#141518');
+    grad.addColorStop(0.5, '#1B1D21');
+    grad.addColorStop(1, '#101114');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
 
     // Delicate silver-halide halftone grid marks on unexposed paper
-    ctx.fillStyle = 'rgba(220, 226, 234, 0.08)';
+    ctx.fillStyle = 'rgba(232, 228, 220, 0.08)';
     for (let y = 10; y < height; y += 12) {
       for (let x = 10; x < width; x += 12) {
         ctx.fillRect(x, y, 1.2, 1.2);
       }
     }
 
-    // Subtle safelight red framing registration marks
-    ctx.strokeStyle = 'rgba(200, 55, 45, 0.55)';
+    // Subtle safelight red optical viewfinder registration corners
+    ctx.strokeStyle = 'rgba(200, 55, 45, 0.58)';
     ctx.lineWidth = 1;
     const m = 16;
-    const len = 12;
-    // Four optical viewfinder corners
+    const len = 13;
     ctx.beginPath();
     ctx.moveTo(m, m + len);
     ctx.lineTo(m, m);
@@ -111,7 +127,7 @@ export function DarkroomWipeCanvas({
     ctx.stroke();
 
     // Fine crosshair in center
-    ctx.strokeStyle = 'rgba(236, 238, 240, 0.22)';
+    ctx.strokeStyle = 'rgba(236, 234, 228, 0.24)';
     ctx.beginPath();
     ctx.moveTo(width / 2 - 14, height / 2);
     ctx.lineTo(width / 2 + 14, height / 2);
@@ -135,12 +151,59 @@ export function DarkroomWipeCanvas({
     if (completedRef.current) return;
     completedRef.current = true;
     setProgress(1);
-    setShowFlash(true);
+    setVeilFadingOut(true);
+    setJustSettled(true);
     triggerHaptic('medium');
     audioEngine.playMicroSound('develop');
     onDeveloped();
-    window.setTimeout(() => setShowFlash(false), 660);
+
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+    }
+    settleTimerRef.current = window.setTimeout(() => {
+      settleTimerRef.current = null;
+      setVeilFadingOut(false);
+      setJustSettled(false);
+    }, 760);
   }, [onDeveloped]);
+
+  const stampFeatheredDab = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    rect: DOMRect
+  ) => {
+    const brushRadius = 44;
+    const radial = ctx.createRadialGradient(x, y, 2, x, y, brushRadius);
+    radial.addColorStop(0, 'rgba(0,0,0,0.96)');
+    radial.addColorStop(0.45, 'rgba(0,0,0,0.78)');
+    radial.addColorStop(0.78, 'rgba(0,0,0,0.34)');
+    radial.addColorStop(1, 'rgba(0,0,0,0)');
+
+    ctx.fillStyle = radial;
+    ctx.beginPath();
+    ctx.arc(x, y, brushRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Spatial cell coverage tracker (tracks core effective radius ~32px for honest 60% coverage)
+    const effectiveR = brushRadius * 0.72;
+    const colRadius = Math.max(1, Math.round((effectiveR / rect.width) * GRID_COLS));
+    const rowRadius = Math.max(1, Math.round((effectiveR / rect.height) * GRID_ROWS));
+    const centerCol = Math.floor((x / rect.width) * GRID_COLS);
+    const centerRow = Math.floor((y / rect.height) * GRID_ROWS);
+
+    for (let r = centerRow - rowRadius; r <= centerRow + rowRadius; r++) {
+      for (let c = centerCol - colRadius; c <= centerCol + colRadius; c++) {
+        if (r >= 0 && r < GRID_ROWS && c >= 0 && c < GRID_COLS) {
+          const dx = (c - centerCol) / Math.max(1, colRadius);
+          const dy = (r - centerRow) / Math.max(1, rowRadius);
+          if (dx * dx + dy * dy <= 1.15) {
+            clearedCellsRef.current.add(r * GRID_COLS + c);
+          }
+        }
+      }
+    }
+  };
 
   const eraseAt = useCallback(
     (clientX: number, clientY: number) => {
@@ -159,30 +222,23 @@ export function DarkroomWipeCanvas({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.globalCompositeOperation = 'destination-out';
 
-      const brushRadius = 34;
-      const radial = ctx.createRadialGradient(x, y, 4, x, y, brushRadius);
-      radial.addColorStop(0, 'rgba(0,0,0,0.95)');
-      radial.addColorStop(0.65, 'rgba(0,0,0,0.65)');
-      radial.addColorStop(1, 'rgba(0,0,0,0)');
-
-      ctx.fillStyle = radial;
-      ctx.beginPath();
-      ctx.arc(x, y, brushRadius, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Lightweight spatial cell coverage tracker
-      const colRadius = Math.max(1, Math.round((brushRadius / rect.width) * GRID_COLS));
-      const rowRadius = Math.max(1, Math.round((brushRadius / rect.height) * GRID_ROWS));
-      const centerCol = Math.floor((x / rect.width) * GRID_COLS);
-      const centerRow = Math.floor((y / rect.height) * GRID_ROWS);
-
-      for (let r = centerRow - rowRadius; r <= centerRow + rowRadius; r++) {
-        for (let c = centerCol - colRadius; c <= centerCol + colRadius; c++) {
-          if (r >= 0 && r < GRID_ROWS && c >= 0 && c < GRID_COLS) {
-            clearedCellsRef.current.add(r * GRID_COLS + c);
-          }
+      const prev = lastPointRef.current;
+      if (prev) {
+        const dist = Math.hypot(x - prev.x, y - prev.y);
+        const steps = Math.max(1, Math.ceil(dist / 10));
+        for (let s = 1; s <= steps; s++) {
+          const ix = prev.x + ((x - prev.x) * s) / steps;
+          const iy = prev.y + ((y - prev.y) * s) / steps;
+          stampFeatheredDab(ctx, ix, iy, rect);
         }
+        if (dist > 3) {
+          audioEngine.playWipeFriction(dist);
+        }
+      } else {
+        stampFeatheredDab(ctx, x, y, rect);
+        audioEngine.playWipeFriction(10);
       }
+      lastPointRef.current = { x, y };
 
       const nextProgress = computeDevelopProgress(
         clearedCellsRef.current.size,
@@ -190,11 +246,12 @@ export function DarkroomWipeCanvas({
       );
       setProgress(nextProgress);
 
-      const milestone = Math.floor(nextProgress * 5);
+      const milestone = Math.floor(
+        (nextProgress / DEVELOP_COMPLETION_THRESHOLD) * 5
+      );
       if (milestone > lastHapticMilestoneRef.current) {
         lastHapticMilestoneRef.current = milestone;
         triggerHaptic('tick');
-        audioEngine.playMicroSound('tick');
       }
 
       if (isDevelopThresholdMet(nextProgress)) {
@@ -207,6 +264,7 @@ export function DarkroomWipeCanvas({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (completedRef.current) return;
     drawingRef.current = true;
+    lastPointRef.current = null;
     e.currentTarget.setPointerCapture(e.pointerId);
     eraseAt(e.clientX, e.clientY);
   };
@@ -218,10 +276,22 @@ export function DarkroomWipeCanvas({
 
   const handlePointerUp = () => {
     drawingRef.current = false;
+    lastPointRef.current = null;
   };
 
-  const pctDisplay = Math.min(100, Math.round((progress / 0.52) * 100));
+  // True 0..100% progress mapped cleanly to the 60% auto-fixation threshold
+  const pctDisplay = isDeveloped
+    ? 100
+    : Math.min(99, Math.round((progress / DEVELOP_COMPLETION_THRESHOLD) * 100));
   const isSecret = Boolean(reel.isSecret);
+
+  const settledTone: ExposureMoment['tone'] = justSettled
+    ? {
+        ...tone,
+        contrast: tone.contrast + 0.08,
+        exposure: tone.exposure + 0.05,
+      }
+    : tone;
 
   return (
     <div className="space-y-3">
@@ -229,7 +299,11 @@ export function DarkroomWipeCanvas({
         ref={containerRef}
         data-testid="darkroom-plate"
         data-developed={isDeveloped ? 'true' : 'false'}
-        className="relative w-full aspect-[4/3] overflow-hidden border border-[#252830] bg-[#0F1012]"
+        className={`relative aspect-[4/3] overflow-hidden bg-[#0F1012] ${
+          fullBleed
+            ? '-mx-5 border-y border-[#252830]'
+            : 'w-full border border-[#252830]'
+        }`}
       >
         <SilverGelatinArtwork
           scene={reel.artworkType}
@@ -239,13 +313,13 @@ export function DarkroomWipeCanvas({
           posterMeta={reel.posterMeta}
           imageUrl={resolvedImageUrl ?? reel.imageUrl}
           alt={`${reel.title} 银盐底片影像`}
-          tone={tone}
+          tone={settledTone}
           showFilmRebate={false}
           className="w-full h-full"
         />
 
-        {/* Frosted Darkroom Developer Overlay Canvas */}
-        {!isDeveloped && (
+        {/* Soft feathered darkroom developer veil (smoothly fades out upon 60% fixation) */}
+        {(!isDeveloped || veilFadingOut) && (
           <canvas
             ref={canvasRef}
             data-testid="darkroom-wipe-canvas"
@@ -253,13 +327,15 @@ export function DarkroomWipeCanvas({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="absolute inset-0 w-full h-full touch-none cursor-crosshair"
+            className={`absolute inset-0 w-full h-full touch-none cursor-crosshair transition-opacity duration-[520ms] ease-out ${
+              veilFadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
+            }`}
             aria-label="在底片区域滑动擦拭以完成暗房显影"
           />
         )}
 
         {/* Instructional hint over untouched bath */}
-        {!isDeveloped && progress < 0.08 && (
+        {!isDeveloped && progress < 0.06 && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-6">
             <span className="font-archival text-[10px] tracking-[0.22em] text-[#C8372D] mb-2">
               {reel.frameCode} · LATENT IMAGE
@@ -267,73 +343,98 @@ export function DarkroomWipeCanvas({
             <p className="font-prose text-sm tracking-[0.12em] text-[#ECEEF0]">
               指尖轻擦相纸表面，唤醒潜影
             </p>
+            <span className="font-archival text-[9.5px] tracking-[0.14em] text-[#9A958D] mt-2">
+              显影过半（60%）即自动定影
+            </span>
           </div>
         )}
 
-        {/* Restrained Darkroom Safelight Flash on Development Completion */}
-        {showFlash && (
+        {/* Luminous soft settling glow when reaching 60% fixation */}
+        {justSettled && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-[#C8372D] animate-safelight-flash"
+            className="pointer-events-none absolute inset-0 animate-develop-settle-glow"
+            style={{
+              background:
+                'radial-gradient(ellipse at 50% 45%, rgba(244, 240, 232, 0.34) 0%, rgba(200, 55, 45, 0.16) 52%, transparent 85%)',
+            }}
           />
         )}
       </div>
 
-      {/* Archival Status & Accessible Controls Bar */}
-      <div className="flex items-center justify-between gap-3 pt-0.5">
-        <div
-          className={`flex items-center gap-2 font-archival text-[11px] ${
-            isSecret ? 'text-[#A09699]' : 'text-[#5C616B]'
-          }`}
-        >
-          <span>{isDeveloped ? '已定影显影' : `显影液浸润 ${pctDisplay}%`}</span>
-          <span aria-hidden="true">·</span>
-          <span>{reel.exposureSpec}</span>
-        </div>
-
-        {!isDeveloped ? (
-          <button
-            type="button"
-            onClick={finishDevelop}
-            className={`min-h-[36px] px-3 py-1.5 text-xs font-prose border active:scale-[0.98] transition-all whitespace-nowrap shrink-0 ${
-              isSecret
-                ? 'text-[#ECEEF0] border-[#ECEEF0]/35 hover:border-[#F5F6F7]'
-                : 'text-[#14161A] border-[#14161A]/25 hover:border-[#14161A]'
+      {/* Archival Status, Progress Hairline & Accessible Controls Bar */}
+      <div className="space-y-1.5">
+        {!isDeveloped && (
+          <div
+            aria-hidden="true"
+            className={`h-[1.5px] w-full overflow-hidden ${
+              isSecret ? 'bg-[#2E2528]' : 'bg-[#CDC8BE]'
             }`}
           >
-            完全显影
-          </button>
-        ) : (
-          onReDip && (
+            <div
+              className="h-full bg-[#C8372D] transition-transform duration-150 ease-out origin-left"
+              style={{ transform: `scaleX(${(pctDisplay / 100).toFixed(3)})` }}
+            />
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-3 pt-0.5">
+          <div
+            className={`flex items-center gap-2 font-archival text-[11px] ${
+              isSecret ? 'text-[#A09699]' : 'text-[#5A5750]'
+            }`}
+          >
+            <span>
+              {isDeveloped ? '定影完成 · 100%' : `显影浸润 ${pctDisplay}%`}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>{reel.exposureSpec}</span>
+          </div>
+
+          {!isDeveloped ? (
             <button
               type="button"
-              onClick={() => {
-                triggerHaptic('light');
-                audioEngine.playMicroSound('tap');
-                onReDip();
-              }}
-              className={`min-h-[36px] px-2.5 py-1 text-[11px] font-prose transition-colors whitespace-nowrap shrink-0 ${
+              onClick={finishDevelop}
+              className={`min-h-[36px] px-3 py-1.5 text-xs font-prose border active:scale-[0.98] transition-all whitespace-nowrap shrink-0 ${
                 isSecret
-                  ? 'text-[#A09699] hover:text-white'
-                  : 'text-[#5C616B] hover:text-[#14161A]'
+                  ? 'text-[#ECEEF0] border-[#ECEEF0]/35 hover:border-[#F5F6F7]'
+                  : 'text-[#1A1917] border-[#1A1917]/25 hover:border-[#1A1917]'
               }`}
             >
-              重新显影
+              完全显影
             </button>
-          )
-        )}
+          ) : (
+            onReDip && (
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('light');
+                  audioEngine.playMicroSound('tap');
+                  onReDip();
+                }}
+                className={`min-h-[36px] px-2.5 py-1 text-[11px] font-prose transition-colors whitespace-nowrap shrink-0 ${
+                  isSecret
+                    ? 'text-[#A09699] hover:text-white'
+                    : 'text-[#5A5750] hover:text-[#1A1917]'
+                }`}
+              >
+                重新显影
+              </button>
+            )
+          )}
+        </div>
       </div>
 
       {/* Hidden Caption Unlocked Upon Development */}
       {isDeveloped ? (
         <div
           className={`pt-2.5 pb-1 border-t animate-stage-enter ${
-            isSecret ? 'border-[#2E2528]' : 'border-[#D5D8DF]'
+            isSecret ? 'border-[#2E2528]' : 'border-[#CDC8BE]'
           }`}
         >
           <p
             className={`font-prose text-xs leading-relaxed ${
-              isSecret ? 'text-[#DFDFE2]' : 'text-[#2F343D]'
+              isSecret ? 'text-[#DFDFE2]' : 'text-[#2F2D29]'
             }`}
           >
             {reel.hiddenCaption}
@@ -342,15 +443,15 @@ export function DarkroomWipeCanvas({
       ) : (
         <div
           className={`pt-2.5 pb-1 border-t ${
-            isSecret ? 'border-[#2E2528]/70' : 'border-[#D5D8DF]/70'
+            isSecret ? 'border-[#2E2528]/70' : 'border-[#CDC8BE]/70'
           }`}
         >
           <p
             className={`font-prose text-xs ${
-              isSecret ? 'text-[#8B8285]' : 'text-[#7A808B]'
+              isSecret ? 'text-[#8B8285]' : 'text-[#78746C]'
             }`}
           >
-            完成显影后，将显示底片袋背面的手写附签。
+            擦拭显影至 60% 即自动定影，并显露底片袋背面的手写附签。
           </p>
         </div>
       )}

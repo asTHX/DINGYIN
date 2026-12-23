@@ -7,6 +7,7 @@ import {
   filterReels,
   getActiveExposureMoment,
   getExposurePhaseIndex,
+  interpolateExposureTone,
   isDevelopThresholdMet,
   isSecretUnlocked,
   markReelDeveloped,
@@ -35,16 +36,16 @@ test('filterReels returns all 6 standard reels and narrows by new categories', (
   assert.equal(daylightOnly[0].id, 'reel-06');
 });
 
-test('darkroom wipe progress clamps cleanly and checks completion threshold', () => {
+test('darkroom wipe progress clamps cleanly and checks 60% completion threshold', () => {
   assert.equal(computeDevelopProgress(0, 100), 0);
-  assert.equal(computeDevelopProgress(52, 100), 0.52);
+  assert.equal(computeDevelopProgress(60, 100), 0.6);
   assert.equal(computeDevelopProgress(140, 100), 1);
   assert.equal(computeDevelopProgress(10, 0), 0);
-  assert.equal(isDevelopThresholdMet(0.51), false);
-  assert.equal(isDevelopThresholdMet(0.52), true);
+  assert.equal(isDevelopThresholdMet(0.59), false);
+  assert.equal(isDevelopThresholdMet(0.6), true);
 });
 
-test('exposure slider maps accurately to the 3 light phases', () => {
+test('exposure slider maps accurately to the 3 light phases and interpolates continuously', () => {
   assert.equal(getExposurePhaseIndex(-10), 0);
   assert.equal(getExposurePhaseIndex(20), 0);
   assert.equal(getExposurePhaseIndex(50), 1);
@@ -52,6 +53,14 @@ test('exposure slider maps accurately to the 3 light phases', () => {
   const moment = getActiveExposureMoment(ARCHIVAL_REELS[5], 90);
   assert.equal(moment.index, 2);
   assert.equal(moment.evLabel, '+1.6 EV');
+
+  const mid = interpolateExposureTone(ARCHIVAL_REELS[0], 50);
+  assert.equal(mid.evText, '0.0 EV');
+  const low = interpolateExposureTone(ARCHIVAL_REELS[0], 0);
+  assert.equal(low.evValue < 0, true);
+  const high = interpolateExposureTone(ARCHIVAL_REELS[0], 100);
+  assert.equal(high.evValue > 0, true);
+  assert.equal(high.tone.exposure > low.tone.exposure, true);
 });
 
 test('secret epilogue unlocks after 3 developed reels or explicit darkroom knock', () => {

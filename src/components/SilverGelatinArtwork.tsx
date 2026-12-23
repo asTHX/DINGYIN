@@ -16,6 +16,10 @@ interface SilverGelatinArtworkProps {
   tone?: ExposureMoment['tone'];
   compact?: boolean;
   showFilmRebate?: boolean;
+  /** 未显影状态：渲染高反差反色潜影负片 + 细微噪点，防止目录页与时间轴剧透正片 */
+  latent?: boolean;
+  /** 隐藏角落「未显影」小标（如时间轴已有居中锁定提示时） */
+  hideLatentBadge?: boolean;
   className?: string;
 }
 
@@ -38,21 +42,22 @@ const SCENE_DEFAULT_GLYPH: Record<ArtworkSceneType, { glyph: string; meta: strin
 
 const PHOTO_DUOTONE_OVERLAY: Record<VisualFilterPreset, string> = {
   'darkroom-silver':
-    'linear-gradient(155deg, rgba(16,18,22,0.14) 0%, rgba(44,54,66,0.08) 55%, rgba(10,12,15,0.24) 100%)',
+    'linear-gradient(155deg, rgba(28,31,36,0.06) 0%, rgba(44,54,66,0.05) 55%, rgba(16,18,22,0.14) 100%)',
   'selenium-cool':
-    'linear-gradient(160deg, rgba(22,38,56,0.20) 0%, rgba(62,90,118,0.10) 50%, rgba(10,15,22,0.28) 100%)',
+    'linear-gradient(160deg, rgba(28,46,66,0.10) 0%, rgba(62,90,118,0.07) 50%, rgba(14,20,28,0.16) 100%)',
   'frost-cyan':
-    'linear-gradient(145deg, rgba(16,34,48,0.18) 0%, rgba(128,176,204,0.10) 50%, rgba(9,16,24,0.26) 100%)',
+    'linear-gradient(145deg, rgba(22,44,60,0.09) 0%, rgba(128,176,204,0.07) 50%, rgba(12,22,32,0.14) 100%)',
   'highkey-baryta':
-    'linear-gradient(180deg, rgba(244,247,250,0.08) 0%, rgba(38,68,99,0.05) 100%)',
+    'linear-gradient(180deg, rgba(244,247,250,0.06) 0%, rgba(38,68,99,0.04) 100%)',
   'safelight-red':
-    'linear-gradient(160deg, rgba(140,22,18,0.14) 0%, rgba(18,6,8,0.26) 100%)',
+    'linear-gradient(165deg, rgba(214,54,44,0.84) 0%, rgba(184,36,30,0.78) 55%, rgba(158,28,24,0.74) 100%)',
 };
 
 /**
  * 纯代码生成式银盐艺术 & 实验排版海报引擎（零手绘具象 SVG）
  * - 默认轨道：Canvas 2D 生成式光影/流场/干涉波纹/等压线/莫尔霜纹/高调光栅 + A24/Kinfolk 实验排版层
  * - 真图轨道：上传本地图片后无缝切换，自动叠加主题统一的双色调、静态胶片颗粒与镜头暗角滤镜
+ * - 潜影轨道（latent=true）：未显影前以高反差反色负片与柔和暗部模糊呈现，杜绝提前剧透清晰正片
  */
 export function SilverGelatinArtwork({
   scene,
@@ -66,6 +71,8 @@ export function SilverGelatinArtwork({
   tone = DEFAULT_TONE,
   compact = false,
   showFilmRebate = true,
+  latent = false,
+  hideLatentBadge = false,
   className = '',
 }: SilverGelatinArtworkProps) {
   const grainUrl = useMemo(() => getStaticGrainDataUrl(), []);
@@ -85,21 +92,31 @@ export function SilverGelatinArtwork({
             ? 'selenium-cool'
             : 'darkroom-silver');
 
+  const isSafelightRed = resolvedPreset === 'safelight-red';
+
   const glyphInfo = SCENE_DEFAULT_GLYPH[scene];
   const displayGlyph = posterGlyph ?? glyphInfo.glyph;
   const displayMeta = posterMeta ?? glyphInfo.meta;
 
+  // Build single unified CSS filter on the visual stage (avoids stacked nested filters & WebView black tile bugs)
+  const stageFilter = latent
+    ? `invert(0.86) grayscale(1) contrast(1.38) brightness(0.74) blur(${compact ? 3.2 : 4.6}px)`
+    : isSafelightRed && imageUrl
+      ? `grayscale(1) brightness(${(brightness * 1.34).toFixed(2)}) contrast(${(contrast * 1.02).toFixed(2)})`
+      : `brightness(${brightness.toFixed(2)}) contrast(${contrast.toFixed(2)})`;
+
   return (
     <div
-      className={`relative flex flex-col overflow-hidden select-none ${
-        isHighKey && !imageUrl ? 'bg-[#ECEFF3]' : 'bg-[#101216]'
+      data-latent={latent ? 'true' : 'false'}
+      className={`relative flex flex-col overflow-hidden select-none isolate ${
+        isHighKey && !imageUrl && !latent ? 'bg-[#EAE7E1]' : 'bg-[#1D1B1A]'
       } ${className}`}
       role="img"
-      aria-label={alt}
+      aria-label={latent ? `${alt}（未显影潜影负片）` : alt}
     >
       {/* 35mm film rebate top strip */}
       {showFilmRebate && !compact && (
-        <div className="relative z-20 shrink-0 flex items-center justify-between px-3 py-1.5 bg-[#0D0E10] text-[#8E94A0] border-b border-[#22252C]">
+        <div className="relative z-20 shrink-0 flex items-center justify-between px-3 py-1.5 bg-[#121110] text-[#9A958D] border-b border-[#2A2825]">
           <span className="font-archival text-[9px] tracking-[0.18em] truncate pr-2">
             {filmStock ?? 'SILVER GELATIN'}
           </span>
@@ -110,71 +127,122 @@ export function SilverGelatinArtwork({
       )}
 
       {/* Main visual canvas / uploaded photograph container */}
-      <div
-        className="relative flex-1 min-h-0 w-full transition-[filter] duration-500 ease-out"
-        style={{
-          filter: `brightness(${brightness.toFixed(2)}) contrast(${contrast.toFixed(2)})`,
-        }}
-      >
-        {imageUrl ? (
-          <>
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden isolate">
+        <div
+          className={`relative w-full h-full transition-[filter,transform] duration-500 ease-out ${
+            latent ? 'scale-[1.07]' : 'scale-100'
+          }`}
+          style={{ filter: stageFilter }}
+        >
+          {imageUrl ? (
             <img
               src={imageUrl}
               alt={alt}
+              loading="eager"
+              decoding="sync"
               referrerPolicy="no-referrer"
-              className={`w-full h-full object-cover transition-opacity duration-500 ${
-                resolvedPreset === 'safelight-red'
-                  ? 'contrast-[1.06] saturate-[1.04]'
-                  : resolvedPreset === 'highkey-baryta'
-                    ? 'grayscale contrast-[1.04] brightness-[1.02]'
-                    : 'contrast-[1.06]'
+              className={`w-full h-full object-cover block ${
+                !latent && resolvedPreset === 'highkey-baryta'
+                  ? 'grayscale contrast-[1.04] brightness-[1.02]'
+                  : !latent && !isSafelightRed
+                    ? 'contrast-[1.04]'
+                    : ''
               }`}
             />
-            {/* Theme-unified archival duotone wash over real archival photograph */}
+          ) : (
+            <>
+              <GenerativeSceneCanvas
+                scene={scene}
+                tone={tone}
+                compact={compact}
+              />
+              <ExperimentalPosterOverlay
+                scene={scene}
+                frameCode={frameCode}
+                glyph={displayGlyph}
+                meta={displayMeta}
+                compact={compact}
+              />
+            </>
+          )}
+        </div>
+
+        {/* Photographic duotone / safelight grading layers (kept outside filtered child & isolated for 60fps WebView compositing) */}
+        {imageUrl && !latent && isSafelightRed && (
+          <>
+            {/* Translucent darkroom safelight red color stain: preserves full lifted B&W luminance & shadow legibility */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-0 mix-blend-multiply"
-              style={{ background: PHOTO_DUOTONE_OVERLAY[resolvedPreset] }}
+              className="pointer-events-none absolute inset-0 mix-blend-color"
+              style={{ background: PHOTO_DUOTONE_OVERLAY['safelight-red'] }}
             />
-          </>
-        ) : (
-          <>
-            <GenerativeSceneCanvas
-              scene={scene}
-              tone={tone}
-              compact={compact}
-            />
-            <ExperimentalPosterOverlay
-              scene={scene}
-              frameCode={frameCode}
-              glyph={displayGlyph}
-              meta={displayMeta}
-              compact={compact}
+            {/* Soft localized red safelight overhead & developer-tray bounce glow */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 mix-blend-screen"
+              style={{
+                background:
+                  'radial-gradient(ellipse at 52% 24%, rgba(232, 74, 62, 0.28) 0%, rgba(176, 36, 30, 0.08) 54%, transparent 82%), radial-gradient(ellipse at 48% 76%, rgba(214, 62, 50, 0.16) 0%, transparent 64%)',
+              }}
             />
           </>
         )}
 
+        {imageUrl && !latent && !isSafelightRed && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{ background: PHOTO_DUOTONE_OVERLAY[resolvedPreset] }}
+          />
+        )}
+
+        {/* Latent negative darkroom veil */}
+        {latent && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(160deg, rgba(16,17,20,0.34) 0%, rgba(28,22,22,0.22) 55%, rgba(12,13,16,0.42) 100%)',
+            }}
+          />
+        )}
+
         {/* Dynamic atmospheric light veil reacting to Exposure Timeline */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 transition-opacity duration-500"
-          style={{
-            background: isHighKey
-              ? `radial-gradient(circle at 50% 35%, rgba(255,255,255,${(
-                  tone.highlightAlpha * 0.45
-                ).toFixed(2)}), transparent 68%)`
-              : `radial-gradient(circle at 68% 24%, rgba(244,246,249,${(
-                  tone.highlightAlpha * 0.38
-                ).toFixed(2)}), transparent 64%)`,
-          }}
-        />
+        {!latent && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+            style={{
+              background: isHighKey
+                ? `radial-gradient(circle at 50% 35%, rgba(255,255,255,${(
+                    tone.highlightAlpha * 0.38
+                  ).toFixed(2)}), transparent 68%)`
+                : isSafelightRed
+                  ? `radial-gradient(circle at 52% 30%, rgba(242,102,90,${(
+                      tone.highlightAlpha * 0.22
+                    ).toFixed(2)}), transparent 68%)`
+                  : `radial-gradient(circle at 68% 24%, rgba(244,246,249,${(
+                      tone.highlightAlpha * 0.30
+                    ).toFixed(2)}), transparent 64%)`,
+            }}
+          />
+        )}
 
         {/* Static offscreen silver-halide grain overlay (zero per-frame SVG feTurbulence) */}
         {grainUrl && (
           <div
             aria-hidden="true"
             className={`pointer-events-none absolute inset-0 mix-blend-overlay ${
-              isHighKey ? 'opacity-25' : imageUrl ? 'opacity-38' : 'opacity-65'
+              latent
+                ? 'opacity-72'
+                : isHighKey
+                  ? 'opacity-22'
+                  : isSafelightRed
+                    ? 'opacity-30'
+                    : imageUrl
+                      ? 'opacity-34'
+                      : 'opacity-60'
             }`}
             style={{
               backgroundImage: `url(${grainUrl})`,
@@ -184,18 +252,35 @@ export function SilverGelatinArtwork({
           />
         )}
 
-        {/* Optical lens vignette */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0"
-          style={{
-            background: isHighKey
-              ? 'radial-gradient(ellipse at center, transparent 62%, rgba(28,44,64,0.14) 100%)'
-              : imageUrl
-                ? 'radial-gradient(ellipse at center, transparent 54%, rgba(7,8,10,0.40) 100%)'
-                : 'radial-gradient(ellipse at center, transparent 48%, rgba(7,8,10,0.58) 100%)',
-          }}
-        />
+        {/* Optical lens vignette (zero dead-black crush on safelight-red) */}
+        {!latent && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: isHighKey
+                ? 'radial-gradient(ellipse at center, transparent 62%, rgba(28,44,64,0.12) 100%)'
+                : isSafelightRed
+                  ? 'radial-gradient(ellipse at center, transparent 64%, rgba(56,10,10,0.20) 100%)'
+                  : imageUrl
+                    ? 'radial-gradient(ellipse at center, transparent 58%, rgba(10,11,14,0.28) 100%)'
+                    : 'radial-gradient(ellipse at center, transparent 48%, rgba(7,8,10,0.52) 100%)',
+            }}
+          />
+        )}
+
+        {/* Minimal archival corner stamp on undeveloped latent negatives */}
+        {latent && !hideLatentBadge && (
+          <div className="pointer-events-none absolute top-2 left-2 z-10 flex items-center gap-1.5 bg-[#121110]/82 border border-[#C8372D]/55 px-1.5 py-0.5">
+            <span
+              aria-hidden="true"
+              className="w-1.5 h-1.5 rounded-full bg-[#C8372D]"
+            />
+            <span className="font-prose text-[9.5px] leading-none tracking-[0.12em] text-[#EAE7E1]">
+              未显影
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

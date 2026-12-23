@@ -688,8 +688,8 @@ export const SECRET_EPILOGUE_REEL: ArchivalReel = {
       phaseTitle: '微弱红光里的空白相纸',
       fieldNote: '安全灯点亮，水池边缘泛出极低饱和度的暗红边线，相纸静静等待曝光。',
       tone: {
-        exposure: -0.2,
-        contrast: 1.04,
+        exposure: -0.08,
+        contrast: 1.0,
         shadowTint: '#170B0C',
         highlightAlpha: 0.25,
       },
@@ -701,10 +701,10 @@ export const SECRET_EPILOGUE_REEL: ArchivalReel = {
       phaseTitle: '药盘轻晃中的潜影浮现',
       fieldNote: '十四秒计时器鸣响，放大机镜头合拢，银盐颗粒在药水里缓慢聚合成线条。',
       tone: {
-        exposure: 0,
-        contrast: 1.16,
+        exposure: 0.06,
+        contrast: 1.04,
         shadowTint: '#240E10',
-        highlightAlpha: 0.52,
+        highlightAlpha: 0.48,
       },
     },
     {
@@ -714,10 +714,10 @@ export const SECRET_EPILOGUE_REEL: ArchivalReel = {
       phaseTitle: '白炽灯下彻底稳定的黑白层次',
       fieldNote: '拉亮头顶日光灯，相纸不再惧怕强光，所有细节终于彻底定影留存。',
       tone: {
-        exposure: 0.22,
-        contrast: 1.24,
+        exposure: 0.2,
+        contrast: 1.08,
         shadowTint: '#2B1B1D',
-        highlightAlpha: 0.74,
+        highlightAlpha: 0.68,
       },
     },
   ],

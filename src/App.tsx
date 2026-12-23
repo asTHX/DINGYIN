@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AboutSheet, type AboutSheetTab } from './components/AboutSheet';
 import { ArchiveView } from './components/ArchiveView';
 import { AudioSheet } from './components/AudioSheet';
@@ -70,6 +70,7 @@ export default function App() {
   const [audioSheetOpen, setAudioSheetOpen] = useState(false);
   const [aboutSheetOpen, setAboutSheetOpen] = useState(false);
   const [aboutSheetTab, setAboutSheetTab] = useState<AboutSheetTab>('about');
+  const [archiveDetailOpen, setArchiveDetailOpen] = useState(false);
 
   // Audio reactive state mirrored from engine
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
@@ -83,6 +84,19 @@ export default function App() {
   const [importedVisuals, setImportedVisuals] = useState<
     Record<string, ImportedVisualInfo>
   >({});
+
+  // Smooth 560ms darkroom shutter & safelight transition between Cover and Contact Sheet
+  const [coverCurtainActive, setCoverCurtainActive] = useState(false);
+  const [hasVisitedIndex, setHasVisitedIndex] = useState<boolean>(
+    () => getInitialScreen() !== 'cover'
+  );
+  const curtainSwapTimerRef = useRef<number | null>(null);
+  const curtainEndTimerRef = useRef<number | null>(null);
+
+  // Preload & decode all built-in silver-gelatin photographs once at startup so switching tabs/views never black-screens
+  useEffect(() => {
+    visualAssetStore.preloadBuiltInAssets();
+  }, []);
 
   // Persist archive progress & personal notes
   useEffect(() => {
@@ -124,9 +138,15 @@ export default function App() {
     audioEngine.setActiveSlot(activeAudioSlotId);
   }, [activeAudioSlotId]);
 
-  // Clean up audio & blob URLs on unmount
+  // Clean up audio, timers & blob URLs on unmount
   useEffect(() => {
     return () => {
+      if (curtainSwapTimerRef.current !== null) {
+        window.clearTimeout(curtainSwapTimerRef.current);
+      }
+      if (curtainEndTimerRef.current !== null) {
+        window.clearTimeout(curtainEndTimerRef.current);
+      }
       audioEngine.dispose();
       visualAssetStore.dispose();
     };
@@ -168,6 +188,9 @@ export default function App() {
 
   const navigateScreen = useCallback(
     (next: AppScreen, dir: 'enter' | 'push' | 'back' = 'enter') => {
+      if (next === 'index') {
+        setHasVisitedIndex(true);
+      }
       setNavDirection(dir);
       setScreen(next);
     },
@@ -216,12 +239,47 @@ export default function App() {
     setIsAudioPlaying(playing);
   };
 
+  const runCoverCurtainTransition = useCallback(
+    (target: AppScreen, dir: 'enter' | 'push' | 'back') => {
+      if (curtainSwapTimerRef.current !== null) {
+        window.clearTimeout(curtainSwapTimerRef.current);
+      }
+      if (curtainEndTimerRef.current !== null) {
+        window.clearTimeout(curtainEndTimerRef.current);
+      }
+
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      if (prefersReduced) {
+        navigateScreen(target, dir);
+        return;
+      }
+
+      setHasVisitedIndex(true);
+      setCoverCurtainActive(true);
+
+      // Swap scene cleanly at midpoint behind the obsidian & safelight veil (total 560ms)
+      curtainSwapTimerRef.current = window.setTimeout(() => {
+        curtainSwapTimerRef.current = null;
+        navigateScreen(target, dir);
+      }, 240);
+
+      curtainEndTimerRef.current = window.setTimeout(() => {
+        curtainEndTimerRef.current = null;
+        setCoverCurtainActive(false);
+      }, 560);
+    },
+    [navigateScreen]
+  );
+
   const handleEnterFromCover = () => {
     if (!hasUserToggledAudio && !isAudioPlaying && !isAudioMuted) {
       audioEngine.setPlaying(true);
       setIsAudioPlaying(true);
     }
-    navigateScreen('index', 'push');
+    runCoverCurtainTransition('index', 'enter');
   };
 
   const handleToggleAudioMute = () => {
@@ -261,89 +319,118 @@ export default function App() {
         - 桌面浏览器预览 (>= 640px)：居中渲染为 390×844 精致手机画框，带细微圆角与银盐暗房阴影
       */}
       <div className="relative w-full h-[100dvh] sm:w-[390px] sm:h-[844px] sm:max-h-[calc(100dvh-3rem)] sm:rounded-[34px] overflow-hidden bg-[#0F1012] sm:border sm:border-[#2A2D35] sm:shadow-[0_28px_90px_rgba(0,0,0,0.72),0_0_0_1px_rgba(255,255,255,0.04)] flex flex-col">
-        {/* Main Active Screen Stage with Directional Spring Choreography */}
-        <div
-          key={screen === 'specimen' ? `specimen-${activeReel.id}` : screen}
-          className={`relative flex-1 min-h-0 flex flex-col overflow-hidden ${
-            navDirection === 'push'
-              ? 'animate-stage-push'
-              : navDirection === 'back'
-                ? 'animate-stage-back'
-                : 'animate-stage-enter'
-          }`}
-        >
-          {screen === 'cover' && (
-            <CoverScreen
-              totalReels={ARCHIVAL_REELS.length}
-              developedCount={standardDevelopedCount}
-              coverImageUrl={coverImageUrl}
-              isAudioPlaying={isAudioPlaying}
-              isAudioMuted={isAudioMuted}
-              onEnter={handleEnterFromCover}
-              onToggleAudio={handleToggleAudioPlay}
-              onOpenVisualAssets={() => handleOpenAboutDrawer('visuals')}
-            />
+        {/* Main Active Screen Stage: IndexScreen stays mounted in warm cache so returning from SpecimenStage never flashes black */}
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          {hasVisitedIndex && (
+            <div
+              aria-hidden={screen !== 'index' || undefined}
+              className={`absolute inset-0 flex flex-col overflow-hidden transition-[opacity,transform] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                screen === 'index'
+                  ? 'visible opacity-100 scale-100 pointer-events-auto z-10'
+                  : 'invisible opacity-0 scale-[0.975] pointer-events-none z-0'
+              }`}
+            >
+              <IndexScreen
+                reels={filteredReels}
+                totalStandardCount={ARCHIVAL_REELS.length}
+                activeCategory={activeCategory}
+                developedIds={archive.developedIds}
+                savedIds={archive.savedIds}
+                secretUnlocked={secretOpen}
+                resolveImageUrl={resolveReelImage}
+                onSelectCategory={setActiveCategory}
+                onOpenReel={handleOpenReel}
+                onOpenAbout={() => handleOpenAboutDrawer('about')}
+                onOpenVisualAssets={() => handleOpenAboutDrawer('visuals')}
+                onReturnCover={() => runCoverCurtainTransition('cover', 'back')}
+                onUnlockSecretDoor={handleUnlockSecretDoor}
+              />
+            </div>
           )}
 
-          {screen === 'index' && (
-            <IndexScreen
-              reels={filteredReels}
-              totalStandardCount={ARCHIVAL_REELS.length}
-              activeCategory={activeCategory}
-              developedIds={archive.developedIds}
-              savedIds={archive.savedIds}
-              secretUnlocked={secretOpen}
-              resolveImageUrl={resolveReelImage}
-              onSelectCategory={setActiveCategory}
-              onOpenReel={handleOpenReel}
-              onOpenAbout={() => handleOpenAboutDrawer('about')}
-              onOpenVisualAssets={() => handleOpenAboutDrawer('visuals')}
-              onReturnCover={() => navigateScreen('cover', 'back')}
-              onUnlockSecretDoor={handleUnlockSecretDoor}
-            />
-          )}
+          {screen !== 'index' && (
+            <div
+              key={screen === 'specimen' ? `specimen-${activeReel.id}` : screen}
+              className={`relative z-20 flex-1 min-h-0 flex flex-col overflow-hidden ${
+                navDirection === 'push'
+                  ? 'animate-stage-push'
+                  : navDirection === 'back'
+                    ? 'animate-stage-back'
+                    : 'animate-stage-enter'
+              }`}
+            >
+              {screen === 'cover' && (
+                <CoverScreen
+                  totalReels={ARCHIVAL_REELS.length}
+                  developedCount={standardDevelopedCount}
+                  coverImageUrl={coverImageUrl}
+                  isAudioPlaying={isAudioPlaying}
+                  isAudioMuted={isAudioMuted}
+                  isTransitioning={coverCurtainActive}
+                  onEnter={handleEnterFromCover}
+                  onToggleAudio={handleToggleAudioPlay}
+                  onOpenVisualAssets={() => handleOpenAboutDrawer('visuals')}
+                />
+              )}
 
-          {screen === 'specimen' && (
-            <SpecimenStage
-              reel={activeReel}
-              resolvedImageUrl={resolveReelImage(activeReel)}
-              nextReel={nextReel}
-              isDeveloped={archive.developedIds.includes(activeReel.id)}
-              isSaved={archive.savedIds.includes(activeReel.id)}
-              revealedRedactions={archive.revealedRedactions}
-              onMarkDeveloped={handleMarkDeveloped}
-              onResetDeveloped={handleResetDeveloped}
-              onToggleSaved={handleToggleSaved}
-              onToggleRedaction={handleToggleRedaction}
-              onBack={() => navigateScreen('index', 'back')}
-              onOpenNextReel={handleOpenReel}
-            />
-          )}
+              {screen === 'specimen' && (
+                <SpecimenStage
+                  reel={activeReel}
+                  resolvedImageUrl={resolveReelImage(activeReel)}
+                  nextReel={nextReel}
+                  isDeveloped={archive.developedIds.includes(activeReel.id)}
+                  isSaved={archive.savedIds.includes(activeReel.id)}
+                  revealedRedactions={archive.revealedRedactions}
+                  onMarkDeveloped={handleMarkDeveloped}
+                  onResetDeveloped={handleResetDeveloped}
+                  onToggleSaved={handleToggleSaved}
+                  onToggleRedaction={handleToggleRedaction}
+                  onBack={() => navigateScreen('index', 'back')}
+                  onOpenNextReel={handleOpenReel}
+                />
+              )}
 
-          {screen === 'archive' && (
-            <ArchiveView
-              savedReels={savedReels}
-              totalStandardCount={ARCHIVAL_REELS.length}
-              developedIds={archive.developedIds}
-              notesByReelId={archive.notesByReelId}
-              resolveImageUrl={resolveReelImage}
-              onOpenReel={handleOpenReel}
-              onRemoveSaved={handleToggleSaved}
-              onSaveNote={handleSaveNote}
-              onBrowseIndex={() => navigateScreen('index', 'back')}
-              onOpenAbout={() => handleOpenAboutDrawer('about')}
-              onOpenVisualAssets={() => handleOpenAboutDrawer('visuals')}
-            />
+              {screen === 'archive' && (
+                <ArchiveView
+                  savedReels={savedReels}
+                  totalStandardCount={ARCHIVAL_REELS.length}
+                  developedIds={archive.developedIds}
+                  notesByReelId={archive.notesByReelId}
+                  resolveImageUrl={resolveReelImage}
+                  onOpenReel={handleOpenReel}
+                  onRemoveSaved={handleToggleSaved}
+                  onSaveNote={handleSaveNote}
+                  onBrowseIndex={() => navigateScreen('index', 'back')}
+                  onOpenAbout={() => handleOpenAboutDrawer('about')}
+                  onOpenVisualAssets={() => handleOpenAboutDrawer('visuals')}
+                  onDetailOpenChange={setArchiveDetailOpen}
+                />
+              )}
+            </div>
           )}
         </div>
 
-        {/* Custom 35mm Optical Ruler Navigation (shown on all inner screens) */}
+        {/* 560ms Darkroom Safelight-Shutter Exposure Transition Curtain (Cover <-> Contact Sheet) */}
+        {coverCurtainActive && (
+          <div
+            aria-hidden="true"
+            data-testid="darkroom-transition-curtain"
+            className="pointer-events-none absolute inset-0 z-50 animate-darkroom-curtain"
+            style={{
+              background:
+                'radial-gradient(ellipse at 50% 44%, rgba(62, 18, 16, 0.92) 0%, rgba(15, 16, 18, 0.99) 72%)',
+            }}
+          />
+        )}
+
+        {/* Custom 35mm Optical Ruler Navigation (smoothly slides down & hides inside SpecimenStage or Print Detail Modal) */}
         {screen !== 'cover' && (
           <BottomRulerNav
             activeScreen={screen}
             savedCount={archive.savedIds.length}
             isAudioPlaying={isAudioPlaying}
             isAudioMuted={isAudioMuted}
+            hidden={screen === 'specimen' || archiveDetailOpen}
             onNavigateIndex={() =>
               navigateScreen('index', screen === 'specimen' ? 'back' : 'enter')
             }

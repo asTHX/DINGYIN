@@ -1,0 +1,15 @@
+{
+  "appId": "app.fixer.darkroom",
+  "appName": "定影 · FIXER",
+  "webDir": "dist",
+  "backgroundColor": "#0F1012",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0F1012",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

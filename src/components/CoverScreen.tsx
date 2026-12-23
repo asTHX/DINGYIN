@@ -4,7 +4,6 @@ import { audioEngine } from '../utils/audioEngine';
 import { triggerHaptic } from '../utils/haptics';
 import {
   IconAperture,
-  IconArrowRight,
   IconImageFrame,
   IconSoundMuted,
   IconSoundWave,
@@ -19,6 +18,7 @@ interface CoverScreenProps {
   onEnter: () => void;
   onToggleAudio: () => void;
   onOpenVisualAssets: () => void;
+  isTransitioning?: boolean;
 }
 
 export function CoverScreen({
@@ -30,11 +30,76 @@ export function CoverScreen({
   onEnter,
   onToggleAudio,
   onOpenVisualAssets,
+  isTransitioning = false,
 }: CoverScreenProps) {
+  const containerRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glintLayerRef = useRef<HTMLDivElement | null>(null);
+  const reticleLayerRef = useRef<HTMLDivElement | null>(null);
   const grainUrl = useMemo(() => getStaticGrainDataUrl(), []);
 
-  // Procedural Canvas 2D silver-halide optical interference & aperture field (active when no uploaded cover photo)
+  // Pointer & mobile gyroscope reactive soft lens optical glint (60fps RAF lerp, zero React re-renders)
+  useEffect(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+
+    let targetX = 0.5;
+    let targetY = 0.36;
+    let curX = 0.5;
+    let curY = 0.36;
+    let rafId = 0;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      targetX = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
+      targetY = Math.max(0.08, Math.min(0.92, (e.clientY - rect.top) / rect.height));
+    };
+
+    const handleOrientation = (e: DeviceOrientationEvent) => {
+      if (typeof e.gamma === 'number' && typeof e.beta === 'number') {
+        targetX = Math.max(0.12, Math.min(0.88, 0.5 + e.gamma / 70));
+        targetY = Math.max(0.12, Math.min(0.88, 0.38 + (e.beta - 45) / 90));
+      }
+    };
+
+    const tick = (now: number) => {
+      // Gentle idle optical drift layered on top of pointer/tilt
+      const t = now * 0.00035;
+      const desiredX = targetX + Math.sin(t) * 0.03;
+      const desiredY = targetY + Math.cos(t * 0.8) * 0.025;
+      curX += (desiredX - curX) * 0.06;
+      curY += (desiredY - curY) * 0.06;
+
+      if (glintLayerRef.current) {
+        const px = (curX * 100).toFixed(2);
+        const py = (curY * 100).toFixed(2);
+        glintLayerRef.current.style.background = `radial-gradient(circle at ${px}% ${py}%, rgba(236, 232, 224, 0.14) 0%, rgba(200, 55, 45, 0.09) 24%, transparent 62%)`;
+      }
+      if (reticleLayerRef.current) {
+        const dx = ((curX - 0.5) * 10).toFixed(2);
+        const dy = ((curY - 0.36) * 10).toFixed(2);
+        reticleLayerRef.current.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('deviceorientation', handleOrientation, { passive: true });
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('deviceorientation', handleOrientation);
+    };
+  }, []);
+
+  // Procedural Canvas 2D fallback when no uploaded cover photo
   useEffect(() => {
     if (coverImageUrl) return;
     const canvas = canvasRef.current;
@@ -67,11 +132,9 @@ export function CoverScreen({
 
     const drawFrame = (timeMs: number) => {
       const t = timeMs * 0.00032;
-
       ctx.fillStyle = '#0F1012';
       ctx.fillRect(0, 0, width, height);
 
-      // Slow breathing silver-gelatin darkroom light halo
       const cx1 = width * (0.52 + Math.sin(t * 0.9) * 0.14);
       const cy1 = height * (0.34 + Math.cos(t * 0.7) * 0.06);
       const r1 = Math.max(width, height) * 0.52;
@@ -82,70 +145,12 @@ export function CoverScreen({
       ctx.fillStyle = g1;
       ctx.fillRect(0, 0, width, height);
 
-      // Subtle safelight vermilion optical leak near lower-left film edge
-      const cx2 = width * (0.18 + Math.cos(t * 0.6) * 0.08);
-      const cy2 = height * (0.76 + Math.sin(t * 0.8) * 0.05);
-      const r2 = width * 0.72;
-      const g2 = ctx.createRadialGradient(cx2, cy2, 4, cx2, cy2, r2);
-      g2.addColorStop(0, 'rgba(200, 55, 45, 0.14)');
-      g2.addColorStop(0.5, 'rgba(200, 55, 45, 0.03)');
-      g2.addColorStop(1, 'rgba(15, 16, 18, 0)');
-      ctx.fillStyle = g2;
-      ctx.fillRect(0, 0, width, height);
-
-      // Concentric optical enlarger focus rings + mathematical degree ticks
-      const lensX = width * 0.5;
-      const lensY = height * 0.37;
-      ctx.strokeStyle = 'rgba(226, 230, 236, 0.12)';
-      ctx.lineWidth = 0.8;
-      [76, 118, 164].forEach((radius, idx) => {
-        ctx.beginPath();
-        ctx.arc(
-          lensX,
-          lensY,
-          radius + Math.sin(t * 1.4 + idx) * 2.5,
-          0,
-          Math.PI * 2
-        );
-        ctx.stroke();
-      });
-
-      for (let i = 0; i < 36; i++) {
-        const a = (i / 36) * Math.PI * 2 + t * 0.08;
-        const inner = i % 3 === 0 ? 156 : 160;
-        ctx.beginPath();
-        ctx.moveTo(lensX + Math.cos(a) * inner, lensY + Math.sin(a) * inner);
-        ctx.lineTo(lensX + Math.cos(a) * 164, lensY + Math.sin(a) * 164);
-        ctx.strokeStyle =
-          i % 9 === 0
-            ? 'rgba(226, 230, 236, 0.28)'
-            : 'rgba(226, 230, 236, 0.09)';
-        ctx.stroke();
-      }
-
-      // Vertical film alignment hairline
-      ctx.strokeStyle = 'rgba(226, 230, 236, 0.08)';
-      ctx.beginPath();
-      ctx.moveTo(lensX, 56);
-      ctx.lineTo(lensX, height - 120);
-      ctx.stroke();
-
-      // Tiny rotating aperture marker on middle ring
-      const angle = t * 0.9 - Math.PI / 3;
-      const mx = lensX + Math.cos(angle) * 118;
-      const my = lensY + Math.sin(angle) * 118;
-      ctx.fillStyle = '#C8372D';
-      ctx.beginPath();
-      ctx.arc(mx, my, 2.6, 0, Math.PI * 2);
-      ctx.fill();
-
       if (!prefersReduced) {
         rafId = window.requestAnimationFrame(drawFrame);
       }
     };
 
     rafId = window.requestAnimationFrame(drawFrame);
-
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
@@ -153,6 +158,7 @@ export function CoverScreen({
   }, [coverImageUrl]);
 
   const handleEnter = () => {
+    if (isTransitioning) return;
     audioEngine.unlock();
     triggerHaptic('medium');
     audioEngine.playMicroSound('shutter');
@@ -161,21 +167,26 @@ export function CoverScreen({
 
   return (
     <section
-      className="relative flex flex-col justify-between h-full w-full overflow-hidden bg-[#0F1012] text-[#ECEEF0] px-7 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))]"
+      ref={containerRef}
+      className={`relative flex flex-col justify-between h-full w-full overflow-hidden bg-[#0F1012] text-[#ECEEF0] px-7 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        isTransitioning ? 'scale-[1.018]' : 'scale-100'
+      }`}
       aria-label="定影暗房封面"
     >
-      {/* Dual-track Cover Backdrop: Uploaded real image with unified darkroom scrim OR generative Canvas */}
+      {/* Dual-track Cover Backdrop */}
       {coverImageUrl ? (
         <>
           <img
             src={coverImageUrl}
             alt="定影暗房封面底图"
+            loading="eager"
+            decoding="sync"
             referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center contrast-[1.06] brightness-[0.86] transition-opacity duration-500"
+            className="pointer-events-none absolute inset-0 w-full h-full object-cover object-center contrast-[1.06] brightness-[0.84]"
           />
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0F1012]/62 via-[#0F1012]/36 to-[#0F1012]/88"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#0F1012]/66 via-[#0F1012]/38 to-[#0F1012]/90"
           />
         </>
       ) : (
@@ -186,10 +197,46 @@ export function CoverScreen({
         />
       )}
 
+      {/* Pointer/Gyroscope reactive soft optical lens specular glint */}
+      <div
+        ref={glintLayerRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 mix-blend-screen"
+        style={{
+          background:
+            'radial-gradient(circle at 50% 36%, rgba(236, 232, 224, 0.12) 0%, rgba(200, 55, 45, 0.08) 24%, transparent 62%)',
+        }}
+      />
+
+      {/* Slow-breathing enlarger optical aperture reticle overlay */}
+      <div
+        ref={reticleLayerRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center -translate-y-12 will-change-transform"
+      >
+        <div className="relative w-[276px] h-[276px] animate-aperture-breathe">
+          {/* Outer optical ring */}
+          <div className="absolute inset-0 rounded-full border border-[#ECEEF0]/12" />
+          {/* Middle precision ring */}
+          <div className="absolute inset-[34px] rounded-full border border-[#ECEEF0]/16" />
+          {/* Inner aperture ring */}
+          <div className="absolute inset-[74px] rounded-full border border-[#ECEEF0]/10" />
+          {/* Cardinal optical hairlines */}
+          <span className="absolute top-0 left-1/2 -translate-x-1/2 w-px h-4 bg-[#ECEEF0]/28" />
+          <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-px h-4 bg-[#ECEEF0]/28" />
+          <span className="absolute left-0 top-1/2 -translate-y-1/2 h-px w-4 bg-[#ECEEF0]/28" />
+          <span className="absolute right-0 top-1/2 -translate-y-1/2 h-px w-4 bg-[#ECEEF0]/28" />
+          {/* Slow orbiting safelight ruby index marker */}
+          <div className="absolute inset-[34px] animate-aperture-orbit">
+            <span className="block w-[5px] h-[5px] rounded-full bg-[#C8372D] shadow-[0_0_10px_rgba(200,55,45,0.75)] mx-auto -mt-[2.5px]" />
+          </div>
+        </div>
+      </div>
+
       {grainUrl && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 opacity-45 mix-blend-overlay"
+          className="pointer-events-none absolute inset-0 opacity-42 mix-blend-overlay"
           style={{
             backgroundImage: `url(${grainUrl})`,
             backgroundRepeat: 'repeat',
@@ -200,8 +247,8 @@ export function CoverScreen({
 
       {/* Top Archival Colophon Bar */}
       <header className="relative z-10 flex items-center justify-between pt-2">
-        <div className="flex items-center gap-2.5 text-[#9EA4B0]">
-          <IconAperture className="w-4 h-4 text-[#C8372D]" />
+        <div className="flex items-center gap-2.5 text-[#A4A9B4]">
+          <IconAperture className="w-4 h-4 text-[#C8372D] animate-aperture-orbit" />
           <span className="font-archival text-[11px] tracking-[0.2em]">
             FIXER · NO.06
           </span>
@@ -245,28 +292,28 @@ export function CoverScreen({
 
       {/* Centerpiece Kinetic Editorial Title */}
       <div className="relative z-10 my-auto py-8">
-        <p className="font-archival text-[11px] tracking-[0.24em] text-[#9EA4B0] mb-5">
+        <p className="font-archival text-[11px] tracking-[0.24em] text-[#A2A8B4] mb-5">
           ARCHIVAL MONOGRAPH · 1998 — 2021
         </p>
 
-        <h1 className="font-prose text-[52px] leading-[1.08] font-medium tracking-[0.14em] text-[#F5F6F7] mb-3">
+        <h1 className="font-prose text-[52px] leading-[1.08] font-medium tracking-[0.14em] text-[#F4F1EB] mb-3">
           定影
         </h1>
 
-        <p className="font-editorial italic text-[20px] tracking-[0.04em] text-[#B8C0CC] mb-8">
+        <p className="font-editorial italic text-[20px] tracking-[0.04em] text-[#C4C9D2] mb-8">
           Unprinted Negatives of Vanishing Hours
         </p>
 
         <div className="w-10 h-px bg-[#C8372D] mb-6" />
 
-        <p className="font-prose text-[14px] leading-[1.9] text-[#B9BFC9] max-w-[30ch]">
+        <p className="font-prose text-[14px] leading-[1.9] text-[#C2C6CE] max-w-[30ch]">
           六卷在搬迁与拆建间隙留下的未冲洗底片。指尖擦去显影雾层，滑动曝光标尺，在银盐颗粒里重新辨认六段被时间搁置的日常。
         </p>
       </div>
 
-      {/* Bottom Action & Archive Count */}
+      {/* Bottom Monograph Hairline Shutter Trigger */}
       <div className="relative z-10 space-y-5">
-        <div className="flex items-center justify-between text-[11px] font-archival text-[#8E94A0] border-t border-[#262930] pt-4">
+        <div className="flex items-center justify-between text-[11px] font-archival text-[#969CA8]">
           <span>馆藏 {totalReels} 卷 135 黑白底片</span>
           <span>
             已显影 {developedCount} / {totalReels}
@@ -275,11 +322,43 @@ export function CoverScreen({
 
         <button
           type="button"
+          disabled={isTransitioning}
           onClick={handleEnter}
-          className="w-full min-h-[52px] px-6 py-3.5 bg-[#F5F6F7] text-[#14161A] hover:bg-white active:scale-[0.985] transition-all flex items-center justify-between font-prose text-[15px] tracking-[0.14em]"
+          className="group relative w-full min-h-[58px] py-3.5 border-y border-[#EAE7E1]/38 hover:border-[#EAE7E1]/75 bg-[#0F1012]/35 hover:bg-[#EAE7E1]/8 active:scale-[0.988] transition-all duration-300 flex items-center justify-between text-left disabled:opacity-75"
         >
-          <span>进入卷宗</span>
-          <IconArrowRight className="w-4 h-4 text-[#C8372D]" />
+          <div className="flex items-center gap-3">
+            <span
+              aria-hidden="true"
+              className="w-7 h-7 rounded-full border border-[#EAE7E1]/35 group-hover:border-[#C8372D] flex items-center justify-center transition-colors duration-300"
+            >
+              <IconAperture className="w-3.5 h-3.5 text-[#EAE7E1] group-hover:text-[#E54D42] group-hover:rotate-45 transition-all duration-500" />
+            </span>
+            <div>
+              <span className="block font-prose text-[15px] tracking-[0.18em] text-[#F4F1EB]">
+                翻开联络表
+              </span>
+              <span className="block font-archival text-[9.5px] tracking-[0.2em] text-[#9A9FA8] mt-0.5">
+                OPEN CONTACT SHEET
+              </span>
+            </div>
+          </div>
+
+          {/* Elongated editorial hairline arrow */}
+          <span
+            aria-hidden="true"
+            className="flex items-center text-[#E54D42] transition-transform duration-300 group-hover:translate-x-1"
+          >
+            <span className="block w-8 h-px bg-current transition-all duration-300 group-hover:w-11" />
+            <svg
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              className="w-3 h-3 -ml-1.5"
+            >
+              <path d="M4.5 2.2L8.5 6L4.5 9.8" />
+            </svg>
+          </span>
         </button>
       </div>
     </section>

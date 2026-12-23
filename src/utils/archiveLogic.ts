@@ -2,7 +2,7 @@ import type { ArchivalReel, ExposureMoment, ReelCategory } from '../data/reels';
 import { getVisualAssetSlot } from '../data/visualAssets';
 import type { ImportedVisualInfo } from './visualAssetStore';
 
-export const DEVELOP_COMPLETION_THRESHOLD = 0.52;
+export const DEVELOP_COMPLETION_THRESHOLD = 0.6;
 export const SECRET_UNLOCK_DEVELOP_COUNT = 3;
 export const SECRET_KNOCK_THRESHOLD = 5;
 export const ARCHIVE_STORAGE_KEY = 'fixer_archival_state_v1';
@@ -63,6 +63,58 @@ export function getActiveExposureMoment(
 ): ExposureMoment {
   const idx = getExposurePhaseIndex(sliderValue);
   return reel.exposureMoments[idx];
+}
+
+function parseEvNumber(evLabel: string): number {
+  const match = evLabel.match(/[+-]?\d+(?:\.\d+)?/);
+  return match ? Number.parseFloat(match[0]) : 0;
+}
+
+/**
+ * 连续光学曝光拨轮插值：根据 0..100 连续刻度平滑插值三段光影参数与实时 EV 读数
+ */
+export function interpolateExposureTone(
+  reel: ArchivalReel,
+  sliderValue: number
+): {
+  tone: ExposureMoment['tone'];
+  evValue: number;
+  evText: string;
+} {
+  const clamped = Math.max(0, Math.min(100, sliderValue));
+  const [m0, m1, m2] = reel.exposureMoments;
+  const ev0 = parseEvNumber(m0.evLabel);
+  const ev1 = parseEvNumber(m1.evLabel);
+  const ev2 = parseEvNumber(m2.evLabel);
+
+  const isLowerHalf = clamped <= 50;
+  const a = isLowerHalf ? m0 : m1;
+  const b = isLowerHalf ? m1 : m2;
+  const t = isLowerHalf ? clamped / 50 : (clamped - 50) / 50;
+
+  const evA = isLowerHalf ? ev0 : ev1;
+  const evB = isLowerHalf ? ev1 : ev2;
+  const evValue = evA + (evB - evA) * t;
+  const roundedEv = Math.round(evValue * 10) / 10;
+  const evText =
+    roundedEv > 0
+      ? `+${roundedEv.toFixed(1)} EV`
+      : roundedEv < 0
+        ? `${roundedEv.toFixed(1)} EV`
+        : '0.0 EV';
+
+  return {
+    tone: {
+      exposure: a.tone.exposure + (b.tone.exposure - a.tone.exposure) * t,
+      contrast: a.tone.contrast + (b.tone.contrast - a.tone.contrast) * t,
+      shadowTint: t < 0.5 ? a.tone.shadowTint : b.tone.shadowTint,
+      highlightAlpha:
+        a.tone.highlightAlpha +
+        (b.tone.highlightAlpha - a.tone.highlightAlpha) * t,
+    },
+    evValue: roundedEv,
+    evText,
+  };
 }
 
 export function isSecretUnlocked(state: ArchiveState): boolean {

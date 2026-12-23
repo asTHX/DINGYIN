@@ -1,6 +1,13 @@
 import { getAudioTrackSlot, type AudioTrackSlot } from '../data/audioTracks';
 
-export type MicroSoundType = 'tap' | 'tick' | 'shutter' | 'develop' | 'tear';
+export type MicroSoundType =
+  | 'tap'
+  | 'tick'
+  | 'shutter'
+  | 'develop'
+  | 'tear'
+  | 'stamp'
+  | 'advance';
 
 export interface ImportedTrackInfo {
   slotId: string;
@@ -14,17 +21,22 @@ interface AmbientCluster {
   nodes: AudioNode[];
 }
 
+const BGM_NOMINAL_VOLUME = 0.56;
+
 /**
- * 极克制声音引擎（100% 免费客户端方案）：
- * - 未导入外部音频时，使用 Web Audio API 合成随场景温度变化的低电平呼吸式暗房声场与极微弱拟音
- * - 支持为全部 8 个场景槽位导入本地 MP3 / WAV / OGG 配乐，切换页面自动等响感平滑淡入淡出
- * - 严格托管所有定时器、Audio 元素与节点引用，确保零泄漏与快速切页无串音
+ * 暗房分层混音声音引擎（100% 免费客户端方案）：
+ * - BGM 轨道：内置 8 首无缝循环配乐或用户本地导入 MP3/WAV，切换页面自动等响感平滑淡入淡出
+ * - 独立 SFX 总线（sfxGain + DynamicsCompressor 柔限幅）：与 BGM 彻底分离并提升拟音清晰度，
+ *   提供机械双幕快门、湿纸擦拭摩擦、精密曝光刻度拨轮 tick、胶片过片棘轮与朱砂印章落印声
  */
 class FixerAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
   private activeAmbient: AmbientCluster | null = null;
   private pendingCleanupTimers: Set<number> = new Set();
+  private wipeNoiseBuffer: AudioBuffer | null = null;
+  private lastWipeSoundAt = 0;
 
   private activeSlotId = 'cover';
   private isPlaying = false;
@@ -53,6 +65,21 @@ class FixerAudioEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.isMuted ? 0 : 1;
       this.masterGain.connect(this.ctx.destination);
+
+      // Dedicated tactile SFX bus with gentle limiter so foley reads clearly over BGM without harshness
+      const limiter = this.ctx.createDynamicsCompressor();
+      limiter.threshold.value = -10;
+      limiter.knee.value = 14;
+      limiter.ratio.value = 4;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.09;
+
+      this.sfxGain = this.ctx.createGain();
+      this.sfxGain.gain.value = 1.15;
+      this.sfxGain.connect(limiter);
+      limiter.connect(this.masterGain);
+
+      this.wipeNoiseBuffer = this.createNoiseBuffer(this.ctx, 'pink', 1.2);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -69,10 +96,11 @@ class FixerAudioEngine {
 
   private createNoiseBuffer(
     ctx: AudioContext,
-    color: 'pink' | 'brown'
+    color: 'pink' | 'brown',
+    durationSec = 3
   ): AudioBuffer {
     const sampleRate = ctx.sampleRate;
-    const length = sampleRate * 3;
+    const length = Math.max(256, Math.floor(sampleRate * durationSec));
     const buffer = ctx.createBuffer(1, length, sampleRate);
     const data = buffer.getChannelData(0);
 
@@ -100,7 +128,7 @@ class FixerAudioEngine {
         b3 = 0.8665 * b3 + white * 0.3104856;
         b4 = 0.55 * b4 + white * 0.5329522;
         b5 = -0.7616 * b5 - white * 0.016898;
-        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.045;
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.055;
         b6 = white * 0.115926;
       }
     }
@@ -143,7 +171,6 @@ class FixerAudioEngine {
     clusterGain.gain.linearRampToValueAtTime(1, now + 0.95);
     clusterGain.connect(this.masterGain);
 
-    // 1. Gently breathing room / tape / weather noise floor
     const noiseBuf = this.createNoiseBuffer(ctx, profile.noiseColor);
     const noiseSource = ctx.createBufferSource();
     noiseSource.buffer = noiseBuf;
@@ -157,7 +184,6 @@ class FixerAudioEngine {
     const noiseLevel = ctx.createGain();
     noiseLevel.gain.value = profile.noiseGain;
 
-    // Subtle slow breathing LFO on filter cutoff (evokes tray ripples / distant wind)
     const filterLfo = ctx.createOscillator();
     filterLfo.type = 'sine';
     filterLfo.frequency.setValueAtTime(profile.lfoRateHz, now);
@@ -171,7 +197,6 @@ class FixerAudioEngine {
     noiseFilter.connect(noiseLevel);
     noiseLevel.connect(clusterGain);
 
-    // 2. Ultra-restrained harmonic chamber resonance (sub-root + fifth + whisper overtone)
     const droneGain = ctx.createGain();
     droneGain.gain.value = profile.droneGain;
 
@@ -190,7 +215,6 @@ class FixerAudioEngine {
     const fifthGain = ctx.createGain();
     fifthGain.gain.value = 0.34;
 
-    // Whisper-soft high overtone shimmer that swells slowly
     const oscShimmer = ctx.createOscillator();
     oscShimmer.type = 'sine';
     oscShimmer.frequency.setValueAtTime(profile.shimmerHz, now);
@@ -288,7 +312,6 @@ class FixerAudioEngine {
     const timer = window.setInterval(() => {
       currentStep += 1;
       const t = Math.min(1, currentStep / steps);
-      // Smooth ease-in-out curve for musical crossfade transitions
       const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
       const next = startVol + (targetVol - startVol) * eased;
       audio.volume = Math.max(0, Math.min(1, next));
@@ -323,7 +346,6 @@ class FixerAudioEngine {
   }
 
   private startExternalAudio(src: string): void {
-    // Keep playing seamlessly without restarting if already playing the exact same track
     if (this.currentAudioEl && this.currentExternalSrc === src) {
       this.currentAudioEl.muted = this.isMuted;
       if (this.currentAudioEl.paused) {
@@ -333,7 +355,7 @@ class FixerAudioEngine {
             if (this.currentAudioEl && this.currentExternalSrc === src) {
               this.fadeAudioElement(
                 this.currentAudioEl,
-                this.isMuted ? 0 : 0.68,
+                this.isMuted ? 0 : BGM_NOMINAL_VOLUME,
                 520
               );
             }
@@ -356,7 +378,11 @@ class FixerAudioEngine {
       .play()
       .then(() => {
         if (this.currentAudioEl === audio) {
-          this.fadeAudioElement(audio, this.isMuted ? 0 : 0.68, 720);
+          this.fadeAudioElement(
+            audio,
+            this.isMuted ? 0 : BGM_NOMINAL_VOLUME,
+            720
+          );
         } else {
           audio.pause();
         }
@@ -422,7 +448,7 @@ class FixerAudioEngine {
       this.currentAudioEl.muted = this.isMuted;
       this.fadeAudioElement(
         this.currentAudioEl,
-        this.isMuted ? 0 : 0.68,
+        this.isMuted ? 0 : BGM_NOMINAL_VOLUME,
         220
       );
     }
@@ -480,84 +506,275 @@ class FixerAudioEngine {
   }
 
   /**
-   * 极微弱、克制的交互拟音（柔和快门 / 纸页撕开 / 光学刻度轻触）
+   * 擦拭显影时的柔和湿纸摩擦拟音（与手指滑动速度成比例，自动节流防过载）
+   */
+  public playWipeFriction(speedPx = 12): void {
+    if (this.isMuted) return;
+    const nowPerf = performance.now();
+    if (nowPerf - this.lastWipeSoundAt < 58) return;
+    this.lastWipeSoundAt = nowPerf;
+
+    this.unlock();
+    if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') return;
+    if (!this.wipeNoiseBuffer) {
+      this.wipeNoiseBuffer = this.createNoiseBuffer(this.ctx, 'pink', 1.2);
+    }
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const normSpeed = Math.max(0.25, Math.min(1, speedPx / 26));
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.wipeNoiseBuffer;
+    const offset = Math.random() * 0.85;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(680 + normSpeed * 640, now);
+    filter.Q.value = 1.4;
+
+    const gain = ctx.createGain();
+    const peak = 0.14 + normSpeed * 0.11;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.016);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.082);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.sfxGain);
+    src.start(now, offset, 0.09);
+  }
+
+  /**
+   * 独立混音的高清晰度暗房物理拟音（可穿透背景音乐且克制耐听）
    */
   public playMicroSound(type: MicroSoundType): void {
     if (this.isMuted) return;
     this.unlock();
-    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.sfxGain || this.ctx.state !== 'running') return;
 
-    const now = this.ctx.currentTime;
+    const ctx = this.ctx;
+    const bus = this.sfxGain;
+    const now = ctx.currentTime;
 
-    if (type === 'tap' || type === 'tick') {
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
+    if (type === 'tap') {
+      // Tactile damped mechanical switch click
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(type === 'tick' ? 760 : 520, now);
-      osc.frequency.exponentialRampToValueAtTime(160, now + 0.028);
+      osc.frequency.setValueAtTime(640, now);
+      osc.frequency.exponentialRampToValueAtTime(175, now + 0.026);
 
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(
-        type === 'tick' ? 0.022 : 0.028,
-        now + 0.004
-      );
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+      gain.gain.linearRampToValueAtTime(0.18, now + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.036);
 
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(bus);
       osc.start(now);
-      osc.stop(now + 0.04);
+      osc.stop(now + 0.042);
       return;
     }
 
-    if (type === 'shutter' || type === 'tear') {
-      const duration = type === 'tear' ? 0.14 : 0.065;
-      const sampleRate = this.ctx.sampleRate;
-      const buffer = this.ctx.createBuffer(
+    if (type === 'tick') {
+      // Halide-style crisp precision aperture/dial detent click
+      const oscHi = ctx.createOscillator();
+      const gainHi = ctx.createGain();
+      oscHi.type = 'sine';
+      oscHi.frequency.setValueAtTime(2150, now);
+      oscHi.frequency.exponentialRampToValueAtTime(760, now + 0.014);
+
+      gainHi.gain.setValueAtTime(0.0001, now);
+      gainHi.gain.linearRampToValueAtTime(0.2, now + 0.002);
+      gainHi.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
+
+      oscHi.connect(gainHi);
+      gainHi.connect(bus);
+      oscHi.start(now);
+      oscHi.stop(now + 0.022);
+
+      const oscBody = ctx.createOscillator();
+      const gainBody = ctx.createGain();
+      oscBody.type = 'triangle';
+      oscBody.frequency.setValueAtTime(420, now);
+      oscBody.frequency.exponentialRampToValueAtTime(140, now + 0.018);
+      gainBody.gain.setValueAtTime(0.0001, now);
+      gainBody.gain.linearRampToValueAtTime(0.11, now + 0.002);
+      gainBody.gain.exponentialRampToValueAtTime(0.0001, now + 0.022);
+
+      oscBody.connect(gainBody);
+      gainBody.connect(bus);
+      oscBody.start(now);
+      oscBody.stop(now + 0.026);
+      return;
+    }
+
+    if (type === 'shutter') {
+      // Authentic two-curtain mechanical SLR shutter snap
+      const triggerCurtain = (delay: number, freq: number, level: number) => {
+        const t = now + delay;
+        const dur = 0.045;
+        const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < ch.length; i++) {
+          ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / ch.length, 3.2);
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(freq, t);
+        bp.Q.value = 1.6;
+
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(level, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(bus);
+        src.start(t);
+
+        const body = ctx.createOscillator();
+        const bodyG = ctx.createGain();
+        body.type = 'triangle';
+        body.frequency.setValueAtTime(freq * 0.18, t);
+        body.frequency.exponentialRampToValueAtTime(68, t + 0.032);
+        bodyG.gain.setValueAtTime(level * 0.65, t);
+        bodyG.gain.exponentialRampToValueAtTime(0.0001, t + 0.036);
+        body.connect(bodyG);
+        bodyG.connect(bus);
+        body.start(t);
+        body.stop(t + 0.04);
+      };
+
+      triggerCurtain(0, 2100, 0.28);
+      triggerCurtain(0.022, 1180, 0.22);
+      return;
+    }
+
+    if (type === 'advance') {
+      // 35mm manual film-advance ratchet click sequence (for redacted note reveal)
+      const offsets = [0, 0.034, 0.068, 0.112];
+      offsets.forEach((dt, i) => {
+        const t = now + dt;
+        const isFinal = i === offsets.length - 1;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = isFinal ? 'triangle' : 'square';
+        osc.frequency.setValueAtTime(isFinal ? 920 : 1520 + i * 140, t);
+        osc.frequency.exponentialRampToValueAtTime(isFinal ? 240 : 480, t + 0.02);
+
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.setValueAtTime(isFinal ? 1100 : 2200, t);
+        filt.Q.value = 1.5;
+
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(isFinal ? 0.24 : 0.15, t + 0.002);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.024);
+
+        osc.connect(filt);
+        filt.connect(g);
+        g.connect(bus);
+        osc.start(t);
+        osc.stop(t + 0.028);
+      });
+      return;
+    }
+
+    if (type === 'stamp') {
+      // Crisp rubber-and-wood archival seal thud ("已定影" stamp)
+      const thud = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thud.type = 'sine';
+      thud.frequency.setValueAtTime(155, now);
+      thud.frequency.exponentialRampToValueAtTime(48, now + 0.095);
+      thudGain.gain.setValueAtTime(0.0001, now);
+      thudGain.gain.linearRampToValueAtTime(0.34, now + 0.004);
+      thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+      thud.connect(thudGain);
+      thudGain.connect(bus);
+      thud.start(now);
+      thud.stop(now + 0.12);
+
+      // Paper-ink contact slap
+      const dur = 0.065;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < ch.length; i++) {
+        ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / ch.length, 2.2);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1080, now);
+      bp.Q.value = 1.2;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.24, now);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(bus);
+      src.start(now);
+      return;
+    }
+
+    if (type === 'tear') {
+      // Perforated fiber paper tear burst
+      const duration = 0.15;
+      const buffer = ctx.createBuffer(
         1,
-        Math.floor(sampleRate * duration),
-        sampleRate
+        Math.floor(ctx.sampleRate * duration),
+        ctx.sampleRate
       );
       const data = buffer.getChannelData(0);
       for (let i = 0; i < data.length; i++) {
-        const env = Math.pow(1 - i / data.length, type === 'tear' ? 1.4 : 2.8);
+        const env = Math.pow(1 - i / data.length, 1.3);
         data[i] = (Math.random() * 2 - 1) * env;
       }
 
-      const src = this.ctx.createBufferSource();
+      const src = ctx.createBufferSource();
       src.buffer = buffer;
 
-      const filter = this.ctx.createBiquadFilter();
+      const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(type === 'tear' ? 1450 : 980, now);
-      filter.Q.value = type === 'tear' ? 1.1 : 1.8;
+      filter.frequency.setValueAtTime(1650, now);
+      filter.Q.value = 1.1;
 
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(type === 'tear' ? 0.05 : 0.042, now);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.24, now);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(bus);
       src.start(now);
       return;
     }
 
     if (type === 'develop') {
-      const freqs = [220, 329.63];
-      freqs.forEach((f, i) => {
-        if (!this.ctx || !this.masterGain) return;
-        const osc = this.ctx.createOscillator();
-        const gain = this.ctx.createGain();
+      // Warm luminous silver-gelatin completion resonance (D4 + A4 + F#5 gentle harmonics)
+      const tones = [
+        { freq: 293.66, delay: 0, peak: 0.14 },
+        { freq: 440.0, delay: 0.055, peak: 0.12 },
+        { freq: 587.33, delay: 0.11, peak: 0.085 },
+      ];
+      tones.forEach(({ freq, delay, peak }) => {
+        const t = now + delay;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(f, now + i * 0.045);
-        gain.gain.setValueAtTime(0.0001, now + i * 0.045);
-        gain.gain.linearRampToValueAtTime(0.02, now + i * 0.045 + 0.08);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.74);
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(peak, t + 0.05);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 1.05);
         osc.connect(gain);
-        gain.connect(this.masterGain);
-        osc.start(now + i * 0.045);
-        osc.stop(now + 0.78);
+        gain.connect(bus);
+        osc.start(t);
+        osc.stop(t + 1.1);
       });
     }
   }
@@ -591,6 +808,8 @@ class FixerAudioEngine {
       void this.ctx.close();
       this.ctx = null;
       this.masterGain = null;
+      this.sfxGain = null;
+      this.wipeNoiseBuffer = null;
     }
   }
 }
